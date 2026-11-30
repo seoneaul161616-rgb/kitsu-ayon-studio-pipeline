@@ -1,0 +1,57 @@
+Studio studio job, run by a watcher on the studio NAS. Make the CONCEPT FigJam board follow Kitsu: create missing sections, rename sections of renamed assets, remove or archive sections of deleted assets. Use only the figma MCP tools create_session and use_figma. Do not edit or delete anything else, and do not read or change anything outside this board.
+
+1. Call create_session with fileKey __BOARD_KEY__ and description "Keep concept sections in sync with Kitsu assets".
+2. Call use_figma ONCE with fileKey __BOARD_KEY__, the sessionId from step 1, description "Sync concept sections with Kitsu", and exactly this code:
+
+const ACTIONS = __ACTIONS__
+await figma.loadFontAsync({ family: 'Inter', style: 'Bold' })
+await figma.loadFontAsync({ family: 'Inter', style: 'Regular' })
+const page = figma.currentPage
+const sections = () => page.children.filter(n => n.type === 'SECTION')
+const find = name => sections().find(n => n.name.toLowerCase() === name.toLowerCase())
+async function retitle(section, from, to) {
+  for (const t of section.children.filter(c => c.type === 'TEXT')) {
+    if (!t.characters.includes(from)) continue
+    for (const seg of t.getStyledTextSegments(['fontName'])) await figma.loadFontAsync(seg.fontName)
+    t.characters = t.characters.split(from).join(to)
+  }
+}
+const done = { made: [], renamed: [], removed: [], archived: [] }
+const tpl = sections().find(n => n.name === '_TEMPLATE_CONCEPT')
+for (const { project, asset } of ACTIONS.missing || []) {
+  if (find(asset)) continue
+  if (!tpl) throw new Error('template section missing')
+  let label = page.children.find(n => n.type === 'TEXT' && n.characters === project)
+  if (!label) {
+    const bottom = Math.max(...page.children.map(n => n.y + n.height))
+    label = figma.createText(); label.fontName = { family: 'Inter', style: 'Bold' }
+    label.characters = project; label.fontSize = 64; page.appendChild(label); label.x = 0; label.y = bottom + 180
+  }
+  const rowY = label.y + 120
+  const row = sections().filter(n => Math.abs(n.y - rowY) < 50)
+  const x = row.length ? Math.max(...row.map(n => n.x + n.width)) + 100 : 0
+  const s = tpl.clone(); s.name = asset; s.x = x; s.y = rowY
+  for (const t of s.children.filter(c => c.type === 'TEXT')) {
+    if (t.characters.endsWith('— Concept')) t.characters = asset + ' — Concept'
+    else if (t.characters.includes('Kitsu task')) t.characters = project + ' · Kitsu task: Concept'
+  }
+  done.made.push({ asset, id: s.id })
+}
+for (const { old, new: name } of ACTIONS.rename || []) {
+  const s = find(old)
+  if (!s || find(name)) continue
+  s.name = name
+  await retitle(s, old, name)
+  done.renamed.push({ from: old, to: name, id: s.id })
+}
+for (const { name } of ACTIONS.orphan || []) {
+  const s = find(name)
+  if (!s) continue
+  const extra = s.children.filter(c => !(c.type === 'TEXT' || (c.type === 'SECTION' && ['01 References', '02 Design'].includes(c.name))))
+  const inside = s.children.filter(c => c.type === 'SECTION').reduce((sum, c) => sum + c.children.length, 0)
+  if (extra.length === 0 && inside === 0) { s.remove(); done.removed.push(name) }
+  else { s.name = '_ARCHIVED_' + name; await retitle(s, name + ' — Concept', '_ARCHIVED_' + name + ' — Concept (deleted in Kitsu)'); done.archived.push({ name, id: s.id }) }
+}
+return done
+
+3. If use_figma fails, try once more only if the error says it is safe to retry. End with one line: what was made, renamed, removed or archived, or the error.

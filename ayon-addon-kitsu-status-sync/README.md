@@ -1,0 +1,42 @@
+# Kitsu Status Sync (AYON server add-on)
+
+An AYON **server add-on** that keeps AYON in step with Kitsu, with Kitsu as the master.
+It runs inside the AYON server and adds what the stock Kitsu add-on does not cover.
+
+> Written with the help of Claude Code. It has only been used in a small student production,
+> so expect rough edges and read the code before running it on your server.
+
+## What it does
+
+- **Review status** - when the Kitsu processor changes an AYON task status, the status of the version under review
+  is written onto the AYON version.
+- **Schedule dates** - Kitsu task start / due dates (or the task type's bar in the production schedule)
+  are copied to AYON task start / end dates. One way, never clears a date.
+- **Assignees** - Kitsu task assignees are mirrored to AYON users (matched by email, then by the email local part).
+- **Permissions** - Kitsu role -> AYON admin / manager / access group; Kitsu departments -> AYON project teams.
+  Bots, service users and inactive people are left alone. Accounts are never created or deleted.
+- **Pairing watch** - restarts the stock Kitsu processor when a new project is paired, because it only reads the
+  pairing list at start-up.
+- **Task catch-up** - requests a Kitsu full sync when a new folder is missing tasks.
+- **Figma / FigJam links** - a Kitsu comment containing a section link gets the section rendered as a PNG preview.
+
+Everything is optional and can be switched off or tuned in the add-on settings.
+
+## Install
+
+1. Zip `package.py` and the `server/` folder, upload the zip as an addon on your AYON server
+   (`ayon_server_version >= 1.16.0`), and add it to a bundle.
+2. In the add-on settings set the **Kitsu server URL**.
+3. Create two AYON **secrets** that hold a Kitsu bot account (email, password) and enter their *names* in
+   the settings. The add-on never stores or logs credentials itself.
+4. Optional, for Figma: create a secret with a Figma personal access token (scope `file_content:read`).
+5. Start with `permission_sync_apply` **off**. The planned permission changes then only appear in the add-on
+   status (`GET /api/addons/kitsu_status_sync/<version>/status`), so you can check them first.
+
+## Tests
+
+`python test_logic.py` runs the pure-logic tests (no server needed).
+
+## License
+
+MIT

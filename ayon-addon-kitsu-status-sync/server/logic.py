@@ -19,20 +19,26 @@ def parse_note(text):
     return None
 
 
-def version_statuses(comments, status_short):
+def version_statuses(comments, status_short, review_shorts=None):
     """{(product, version): kitsu status short name} from one Kitsu task's comments.
 
     Args:
         comments (list[dict]): Kitsu comments with 'created_at', 'text', 'task_status_id'.
         status_short (dict[str, str]): Kitsu task status id -> short name.
+        review_shorts (set[str] | None): only these short names (review results: waiting for approval, retake,
+            approved, ...) may set a version status. Work statuses (WIP, Todo ...) are ignored, so a note posted with the
+            task's current status does not stamp it onto a new version, and an artist's WIP does not overwrite the
+            Retake / Approved a version already got. None = every status counts (0.6.4 behaviour).
     """
     current, result = None, {}
     for comment in sorted(comments, key=lambda c: c.get("created_at") or ""):
         short = status_short.get(comment.get("task_status_id"), "")
+        if review_shorts is not None and short not in review_shorts:
+            short = ""
         note = parse_note(comment.get("text"))
         if note:
             current = note
-            result[current] = short
+            result[current] = short or result.get(current, "")
         elif current and short:
             result[current] = short
     return result
@@ -150,12 +156,16 @@ def assignees_by_kitsu_task(kitsu_tasks, persons, users_by_email, user_names):
 
     Kitsu is the master: the list mirrors the Kitsu assignees (an empty Kitsu list means no AYON assignees).
     Persons without an AYON user are left out and reported.
+    A task whose 'assignees' is null / missing is UNKNOWN, not "nobody": it is left out of the result so the AYON
+    assignees stay as they are (Zou's plain task list returns null for every task, 0.6.4 cleared them all).
     """
     by_person = {p["id"]: ayon_user_for_person(p, users_by_email, user_names) for p in persons or []}
     result, unmatched = {}, set()
     for task in kitsu_tasks or []:
+        if task.get("assignees") is None:
+            continue
         names = []
-        for pid in task.get("assignees") or []:
+        for pid in task["assignees"]:
             name = by_person.get(pid)
             if name:
                 if name not in names:

@@ -59,9 +59,23 @@ class KitsuStatusSyncSettings(BaseSettingsModel):
         ge=0,
     )
     permission_sync_apply: bool = SettingsField(
-        True,
+        False,
         title="Apply permission changes",
-        description="Off = only list what would change in the addon status (GET .../status).",
+        description="Off (default) = only list what would change in the addon status (GET .../status). Turn on "
+                    "after checking that list: applying also demotes AYON admins whose Kitsu role is artist.",
+    )
+    version_review_statuses: list[str] = SettingsField(
+        default_factory=lambda: ["rev", "revision", "Approved", "approved", "rejected"],
+        title="Kitsu statuses that set a version status",
+        description="Short names (case-sensitive) of the review results that are copied to AYON versions. Other "
+                    "statuses (Todo, WIP ...) never touch a version, so a note posted with the task's current status "
+                    "does not stamp it on a new version and WIP does not overwrite a Retake. Empty = every status.",
+    )
+    asset_columns_enabled: bool = SettingsField(
+        True,
+        title="Added / Start / Due columns on Kitsu assets",
+        description="Every 2 minutes the Added date is written on new Kitsu assets and the asset Start / Due is "
+                    "copied to its tasks. Off = the loop does nothing.",
     )
     figma_enabled: bool = SettingsField(
         True,

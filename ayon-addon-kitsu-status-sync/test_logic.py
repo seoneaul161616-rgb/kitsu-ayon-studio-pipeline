@@ -41,6 +41,35 @@ check("v1 revision, v2 approved", logic.version_statuses(list(reversed(comments)
 check("status before any note is ignored",
       logic.version_statuses([{"created_at": "1", "text": "x", "task_status_id": "s_wip"}], S), {})
 
+# ---- 0.6.5: only review results set a version status
+REVIEW = {"rev", "revision", "Approved", "approved", "rejected"}
+wip_after_retake = [
+    {"created_at": "1", "text": note("renderMain", 1), "task_status_id": "s_rev"},
+    {"created_at": "2", "text": "fix", "task_status_id": "s_fix"},
+    {"created_at": "3", "text": "starting the fix", "task_status_id": "s_wip"},
+]
+check("WIP does not overwrite Retake (filter on)", logic.version_statuses(wip_after_retake, S, REVIEW),
+      {("renderMain", 1): "revision"})
+check("WIP overwrites Retake (filter off, 0.6.4 behaviour)", logic.version_statuses(wip_after_retake, S),
+      {("renderMain", 1): "wip"})
+check("note posted with WIP status stamps nothing",
+      logic.version_statuses([{"created_at": "1", "text": note("renderPass", 3), "task_status_id": "s_wip"}], S, REVIEW),
+      {("renderPass", 3): ""})
+check("re-posted note keeps the earlier review result",
+      logic.version_statuses([
+          {"created_at": "1", "text": note("renderMain", 1), "task_status_id": "s_ok"},
+          {"created_at": "2", "text": note("renderMain", 1), "task_status_id": "s_wip"}], S, REVIEW),
+      {("renderMain", 1): "Approved"})
+
+# ---- 0.6.5: Zou's plain task list returns assignees: null = unknown, never "nobody"
+kt = [{"id": "t1", "assignees": None}, {"id": "t2"}, {"id": "t3", "assignees": []},
+      {"id": "t4", "assignees": ["p_bob", "p_alice"]}]
+wanted0, _ = logic.assignees_by_kitsu_task(kt, [{"id": "p_alice", "email": "alice@example.org"},
+                                                {"id": "p_bob", "email": "bob@example.org"}],
+                                           {"alice@example.org": "alice", "bob@example.org": "bob"}, {"alice", "bob"})
+check("null / missing assignees are skipped", sorted(wanted0), ["t3", "t4"])
+check("assignees mapped and sorted", wanted0["t4"], ["alice", "bob"])
+
 statuses = [{"name": "Approved", "shortName": "Approved"}, {"name": "Pending review", "shortName": "rev"},
             {"name": "Revision", "shortName": "revision"}, {"name": "Todo"}]
 check("status short exact", logic.ayon_status_name("rev", statuses), "Pending review")
@@ -106,7 +135,7 @@ ktasks = [{"id": "t1", "assignees": ["p_bob", "p_alice", "p_bob"]}, {"id": "t2",
 wanted, unmatched = logic.assignees_by_kitsu_task(ktasks, persons, users_by_email, names)
 check("assignees mapped, sorted, no duplicates", wanted["t1"], ["alice", "bob"])
 check("unmatched person skipped", (wanted["t2"], unmatched), ([], {"p_out"}))
-check("empty Kitsu list -> empty", (wanted["t3"], wanted["t4"]), ([], []))
+check("empty Kitsu list -> empty; missing key -> unknown, skipped (0.6.5)", (wanted["t3"], "t4" in wanted), ([], False))
 check("change when different", logic.assignee_change(["a", "b"], ["a"]), ["a", "b"])
 check("no change when same set", logic.assignee_change(["b", "a"], ["a", "b"]), None)
 check("clear when Kitsu empty", logic.assignee_change([], ["a"]), [])

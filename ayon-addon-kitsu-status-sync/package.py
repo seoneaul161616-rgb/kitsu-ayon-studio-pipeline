@@ -1,6 +1,6 @@
 name = "kitsu_status_sync"
 title = "Kitsu Status Sync"
-version = "0.6.4"
+version = "0.6.5"
 client_dir = None
 
 ayon_server_version = ">=1.16.0"

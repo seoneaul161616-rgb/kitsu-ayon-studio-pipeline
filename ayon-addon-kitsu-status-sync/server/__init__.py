@@ -233,6 +233,8 @@ class KitsuStatusSyncAddon(BaseServerAddon):
             await Postgres.set_project_schema(project_name)
             fresh = await Postgres.fetch("SELECT status FROM tasks WHERE id = $1", task_id)
         task_status = fresh[0]["status"] if fresh else None
+        settings = await self.get_studio_settings()
+        review_shorts = set(settings.version_review_statuses or []) or None
         target = fallback_status(comments, task_status, project_statuses)
         if target:  # no publish note on this Kitsu task: latest version of each product follows the task status
             async with Postgres.transaction():
@@ -256,7 +258,7 @@ class KitsuStatusSyncAddon(BaseServerAddon):
                 changed += 1
                 self.note(f"{project_name} {row['product']} v{row['version']:03d}: {old} -> {target} (task status, no note)")
             return changed
-        for (product_name, version_number), short in version_statuses(comments, status_short).items():
+        for (product_name, version_number), short in version_statuses(comments, status_short, review_shorts).items():
             target = ayon_status_name(short, project_statuses)
             if not target:
                 continue
@@ -400,7 +402,10 @@ class KitsuStatusSyncAddon(BaseServerAddon):
             type_items = await client.get(f"data/projects/{kitsu_project_id}/schedule-items/task-types")
         wanted = dates_by_kitsu_task(kitsu_tasks, type_items, fallback)
         if people is not None:
-            await self.sync_project_assignees(project_name, kitsu_tasks, *people)
+            # Zou's plain task list returns assignees: null for every task; the project route with relations=true
+            # carries them (0.6.4 read null as "nobody" and cleared the AYON assignees)
+            assignee_tasks = await client.get(f"data/projects/{kitsu_project_id}/tasks?relations=true")
+            await self.sync_project_assignees(project_name, assignee_tasks, *people)
         if not wanted:
             return 0
         async with Postgres.transaction():
@@ -441,7 +446,7 @@ class KitsuStatusSyncAddon(BaseServerAddon):
         while True:
             try:
                 settings = await self.get_studio_settings()
-                client = await self.get_client(settings)
+                client = await self.get_client(settings) if settings.asset_columns_enabled else None
                 if client is not None:
                     rows = await Postgres.fetch("SELECT name, data->>'kitsuProjectId' AS kpid FROM public.projects "
                                                 "WHERE active AND data ? 'kitsuProjectId'")

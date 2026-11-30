@@ -9,10 +9,13 @@ It runs inside the AYON server and adds what the stock Kitsu add-on does not cov
 ## What it does
 
 - **Review status** - when the Kitsu processor changes an AYON task status, the status of the version under review
-  is written onto the AYON version.
+  is written onto the AYON version. Only the review results listed in `version_review_statuses` (default `rev`,
+  `revision`, `Approved`, `approved`, `rejected`) count, so WIP never overwrites a Retake.
 - **Schedule dates** - Kitsu task start / due dates (or the task type's bar in the production schedule)
   are copied to AYON task start / end dates. One way, never clears a date.
 - **Assignees** - Kitsu task assignees are mirrored to AYON users (matched by email, then by the email local part).
+  Read from the project route `data/projects/<id>/tasks?relations=true`: Zou's plain task list returns
+  `assignees: null`. A task without that field is skipped, never read as "nobody".
 - **Permissions** - Kitsu role -> AYON admin / manager / access group; Kitsu departments -> AYON project teams.
   Bots, service users and inactive people are left alone. Accounts are never created or deleted.
 - **Pairing watch** - restarts the stock Kitsu processor when a new project is paired, because it only reads the
@@ -20,7 +23,14 @@ It runs inside the AYON server and adds what the stock Kitsu add-on does not cov
 - **Task catch-up** - requests a Kitsu full sync when a new folder is missing tasks.
 - **Figma / FigJam links** - a Kitsu comment containing a section link gets the section rendered as a PNG preview.
 
-Everything is optional and can be switched off or tuned in the add-on settings.
+Everything is optional and can be switched off or tuned in the add-on settings (permission sync, assignees,
+schedule dates, the asset Added / Start / Due columns, Figma, the pairing watch).
+
+## Changes
+
+- **0.6.5** - assignee sync no longer clears AYON assignees (Zou's task list returns `assignees: null`); only
+  review results set a version status; `permission_sync_apply` defaults to off; the asset columns loop has a switch
+  (`asset_columns_enabled`). Thanks to Ukyo Matsuo for the lab test notes behind all four.
 
 ## Install
 

@@ -12,6 +12,8 @@ A comment is handled once: it gets a preview (success) or a "[Figma sync]" reply
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -203,3 +205,179 @@ async def find_section(token: str, board_url: str, asset_name: str, template_nam
 
 def since_hours(hours: int) -> datetime:
     return datetime.now(timezone.utc) - timedelta(hours=max(hours, 1))
+
+
+# --------------------------------------------------------------------------- automatic upload (0.7.0)
+# The artist just puts images into the asset's section on the board. When a section holds new / changed images and then
+# stays quiet for a while, its render goes to the Kitsu Concept task as a comment with a preview (status -> Review).
+# The state lives in the Kitsu task data (figma_auto_sig), so a server restart loses nothing.
+MARK_AUTO = "[Figma sync auto]"
+NOTE_TYPES = {"TEXT", "STICKY", "CONNECTOR", "SHAPE_WITH_TEXT", "WASHI_TAPE", "CODE_BLOCK"}
+KEEP_STATUS = {"Approved", "approved"}   # done-type Kitsu statuses (short names): the auto upload never reopens them
+
+
+def section_signature(section: dict) -> tuple[str, int]:
+    """(signature, number of content nodes) of one board section.
+
+    Content = everything inside the section except notes (text, stickies, connectors ...) and sub-section frames:
+    images (rectangles with an image fill), frames, groups. The signature changes when an image is added, removed,
+    replaced or moved / resized. Editing a note does not change it.
+    """
+    items: list = []
+
+    def walk(node: dict) -> None:
+        for child in node.get("children") or []:
+            kind = child.get("type")
+            if kind in NOTE_TYPES:
+                continue
+            if kind != "SECTION":
+                box = child.get("absoluteBoundingBox") or {}
+                fills = sorted(str(f.get("imageRef") or f.get("type")) for f in child.get("fills") or []
+                               if f.get("visible", True))
+                items.append([str(child.get("id")), kind,
+                              [round(box.get(k) or 0) for k in ("x", "y", "width", "height")], fills])
+            walk(child)
+
+    walk(section)
+    items.sort(key=lambda item: item[0])
+    return hashlib.sha1(json.dumps(items, separators=(",", ":")).encode()).hexdigest()[:16], len(items)
+
+
+def auto_decision(stored: str | None, sig: str, count: int, pending: tuple | None, now: datetime,
+                  quiet_minutes: int, task_age_hours: float | None) -> tuple[str, tuple | None]:
+    """What to do with one section on this run -> (action, new pending value).
+
+    'skip'     nothing to do.
+    'baseline' remember the current state without uploading (the task is old: existing board content was already
+               reviewed; or the section is still empty).
+    'wait'     changed, but the artist may still be working: the quiet timer is running.
+    'upload'   changed and quiet for quiet_minutes.
+    pending is (signature, first_seen) of a change that is waiting.
+    """
+    if stored == sig:
+        return "skip", None
+    if stored is None:
+        # first look at this task: old tasks only get a baseline, a task made in the last day is a brand-new asset
+        if count == 0 or task_age_hours is None or task_age_hours > 24:
+            return "baseline", None
+    if count == 0:
+        return "skip", None           # emptied section: nothing to show
+    if pending is None or pending[0] != sig:
+        return "wait", (sig, now)
+    if now - pending[1] >= timedelta(minutes=max(quiet_minutes, 1)):
+        return "upload", pending
+    return "wait", pending
+
+
+async def board_modified(token: str, file_key: str) -> str | None:
+    """lastModified of the board (one cheap Figma call)."""
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.get(f"{FIGMA_API}/files/{file_key}", params={"depth": 1},
+                                    headers={"X-Figma-Token": token})
+    if response.status_code == 429:
+        raise FigmaRateLimited("Figma rate limit")
+    response.raise_for_status()
+    return response.json().get("lastModified")
+
+
+async def section_nodes(token: str, file_key: str, node_ids: list) -> dict:
+    """{node id: node tree} of the given sections (one Figma call per 30 ids)."""
+    nodes: dict = {}
+    async with httpx.AsyncClient(timeout=120) as client:
+        for start in range(0, len(node_ids), 30):
+            chunk = node_ids[start:start + 30]
+            response = await client.get(f"{FIGMA_API}/files/{file_key}/nodes",
+                                        params={"ids": ",".join(chunk), "depth": 8}, headers={"X-Figma-Token": token})
+            if response.status_code == 429:
+                raise FigmaRateLimited("Figma rate limit")
+            response.raise_for_status()
+            for node_id, value in (response.json().get("nodes") or {}).items():
+                if value and value.get("document"):
+                    nodes[node_id] = value["document"]
+    return nodes
+
+
+async def post_concept_upload(kitsu: Any, token: str, task: dict, section_name: str, node_id: str, count: int,
+                              status_id: str | None, scale: float, board_url: str) -> str:
+    """Comment (+ status) with the section render attached on a Kitsu task. Returns a short result."""
+    png = await export_png(token, board_key(board_url), node_id, scale)
+    body = {"comment": f"{MARK_AUTO} FigJam concept board updated: section {section_name} ({count} item(s)).",
+            "task_status_id": status_id or task["task_status_id"]}
+    comment = await kitsu.post(f"actions/tasks/{task['id']}/comment", body)
+    preview = await kitsu.post(f"actions/tasks/{task['id']}/comments/{comment['id']}/add-preview", {})
+    await kitsu.upload(f"pictures/preview-files/{preview['id']}", f"figma_{node_id.replace(':', '-')}.png", png)
+    return f"uploaded {len(png) // 1024} KB, status {'changed' if status_id else 'kept'}"
+
+
+async def _concept_tasks(kitsu: Any, proj: dict, type_ids: set) -> list:
+    """[(asset, concept task)] of one Kitsu production."""
+    assets = {a["id"]: a for a in await kitsu.get(f"data/projects/{proj['kid']}/assets")}
+    tasks = await kitsu.get(f"data/projects/{proj['kid']}/tasks?relations=true")
+    return [(assets[t["entity_id"]], t) for t in tasks or []
+            if t.get("task_type_id") in type_ids and t.get("entity_id") in assets]
+
+
+async def auto_scan(kitsu: Any, token: str, board_url: str, projects: list, type_ids: set, quiet_minutes: int,
+                    status_short: str, scale: float, pending: dict, state: dict, note: Callable[[str], None]) -> int:
+    """One automatic pass over the board. projects = [{'kid': Kitsu project id, 'name': AYON project name}].
+
+    pending / state are kept by the caller between runs (state['modified'] = last seen board lastModified).
+    """
+    file_key = board_key(board_url)
+    if not file_key:
+        return 0
+    modified = await board_modified(token, file_key)
+    if modified == state.get("modified") and not pending:
+        return 0
+    names = await board_sections(token, file_key, max_age=0)
+    statuses = {s["short_name"]: s["id"] for s in await kitsu.get("data/task-status")}
+    short_by_id = {v: k for k, v in statuses.items()}
+    wanted = []
+    for proj in projects:
+        for asset, task in await _concept_tasks(kitsu, proj, type_ids):
+            if asset["name"].strip().lower() in names:
+                wanted.append((proj, asset, task))
+    nodes = await section_nodes(token, file_key, [names[a["name"].strip().lower()] for _, a, _ in wanted])
+    now = datetime.now(timezone.utc)
+    uploaded = 0
+    for proj, asset, task in wanted:
+        name = asset["name"].strip()
+        node_id = names[name.lower()]
+        if node_id not in nodes:
+            continue
+        sig, count = section_signature(nodes[node_id])
+        full = await kitsu.get(f"data/tasks/{task['id']}")
+        data = dict(full.get("data") or {})
+        age = None
+        if full.get("created_at"):
+            created = datetime.fromisoformat(str(full["created_at"])[:19]).replace(tzinfo=timezone.utc)
+            age = (now - created).total_seconds() / 3600
+        action, new_pending = auto_decision(data.get("figma_auto_sig"), sig, count, pending.get(task["id"]), now,
+                                            quiet_minutes, age)
+        if new_pending is None:
+            pending.pop(task["id"], None)
+        else:
+            pending[task["id"]] = new_pending
+        if action in ("skip", "wait"):
+            continue
+        if action == "upload":
+            current_short = short_by_id.get(full.get("task_status_id"), "")
+            target = statuses.get(status_short) if status_short and current_short not in KEEP_STATUS else None
+            if target == full.get("task_status_id"):
+                target = None
+            try:
+                result = await post_concept_upload(kitsu, token, full, name, node_id, count, target, scale, board_url)
+            except FigmaRateLimited as exc:
+                note(f"figma auto: {proj['name']} {name}: {exc} - will retry")
+                continue
+            uploaded += 1
+            note(f"figma auto: {proj['name']} {name}: {result}")
+            pending.pop(task["id"], None)
+        else:
+            note(f"figma auto: {proj['name']} {name}: baseline set ({count} item(s), nothing uploaded)")
+        data["figma_auto_sig"] = sig
+        data["figma_auto_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        await kitsu.put(f"data/tasks/{task['id']}", {"data": data})
+    if not pending:
+        state["modified"] = modified
+    return uploaded

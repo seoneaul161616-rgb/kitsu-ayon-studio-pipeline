@@ -54,7 +54,8 @@ from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.secrets import Secrets
 
-from .figma_concept import find_section as figma_find_section, scan_project as figma_scan_project, since_hours
+from .figma_concept import (auto_scan as figma_auto_scan, board_key as figma_board_key,
+                            find_section as figma_find_section, scan_project as figma_scan_project, since_hours)
 from .logic import (ayon_status_name, ayon_user_for_person, assignee_change, assignees_by_kitsu_task,
                     date_changes, dates_by_kitsu_task, describe_permission, plan_permissions,
                     fallback_status, schedule_task_changes, version_statuses)
@@ -642,6 +643,17 @@ class KitsuStatusSyncAddon(BaseServerAddon):
                                                   settings.figma_scale, done, self.note, row["name"], failures)
             except Exception as exc:  # noqa: BLE001
                 self.note(f"WARNING figma: {row['name']}: {type(exc).__name__}: {str(exc)[:160]}")
+        if settings.figma_auto_enabled and figma_board_key(settings.figma_board_url):
+            if not hasattr(self, "figma_auto_pending"):
+                self.figma_auto_pending, self.figma_auto_state = {}, {}
+            try:
+                total += await figma_auto_scan(
+                    client, token.strip(), settings.figma_board_url,
+                    [{"kid": r["kid"], "name": r["name"]} for r in rows], type_ids, settings.figma_auto_quiet_minutes,
+                    settings.figma_auto_status, settings.figma_scale, self.figma_auto_pending, self.figma_auto_state,
+                    self.note)
+            except Exception as exc:  # noqa: BLE001 - Figma / Kitsu hiccup: next run tries again
+                self.note(f"WARNING figma auto: {type(exc).__name__}: {str(exc)[:160]}")
         return total
 
     # ----------------------------------------------------------- pairing watch

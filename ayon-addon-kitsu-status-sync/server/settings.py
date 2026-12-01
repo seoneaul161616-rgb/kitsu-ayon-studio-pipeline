@@ -100,6 +100,27 @@ class KitsuStatusSyncSettings(BaseSettingsModel):
         description="One Kitsu request per paired production per run. 0 = off.",
         ge=0,
     )
+    figma_auto_enabled: bool = SettingsField(
+        False,
+        title="Board images -> Kitsu Concept automatically",
+        description="When the section of an asset on the concept board (named like the asset) holds new or changed "
+                    "images and nothing changes for the quiet time below, its render is posted on the asset's Kitsu "
+                    "Concept task as a comment with a preview. Needs the board link below. Sections that already "
+                    "hold images when this is first switched on are only remembered, not uploaded.",
+    )
+    figma_auto_quiet_minutes: int = SettingsField(
+        10,
+        title="Quiet time before the automatic upload (minutes)",
+        description="The artist may still be arranging images; the upload waits until the section stopped changing.",
+        ge=1,
+    )
+    figma_auto_status: str = SettingsField(
+        "rev",
+        title="Kitsu status set by the automatic upload (short name)",
+        description="Short name of the Kitsu status the Concept task gets with the upload (look it up in Kitsu "
+                    "task statuses; 'rev' is Review in our Kitsu). Tasks already Approved / approved keep their "
+                    "status. Empty = never change the status.",
+    )
     figma_scale: float = SettingsField(
         2.0,
         title="Render scale",

@@ -70,6 +70,53 @@ wanted0, _ = logic.assignees_by_kitsu_task(kt, [{"id": "p_alice", "email": "alic
 check("null / missing assignees are skipped", sorted(wanted0), ["t3", "t4"])
 check("assignees mapped and sorted", wanted0["t4"], ["alice", "bob"])
 
+# ---- 0.7.0: board section -> Kitsu Concept automatic upload (figma_concept.py)
+from datetime import datetime, timedelta, timezone
+spec_fc = importlib.util.spec_from_file_location(
+    "figma_concept", os.path.join(HERE, "server", "figma_concept.py"))
+fc = importlib.util.module_from_spec(spec_fc)
+spec_fc.loader.exec_module(fc)
+
+
+def node(i, kind="RECTANGLE", x=0, ref="img1", children=None):
+    return {"id": i, "type": kind, "absoluteBoundingBox": {"x": x, "y": 0, "width": 100, "height": 80},
+            "fills": [{"type": "IMAGE", "imageRef": ref}], "children": children or []}
+
+
+sec = {"id": "1:1", "type": "SECTION", "children": [
+    {"id": "1:2", "type": "TEXT", "children": []},
+    {"id": "1:3", "type": "SECTION", "children": []},
+    {"id": "1:4", "type": "SECTION", "children": [node("2:1"), node("2:2", x=200, ref="img2")]}]}
+sig, n = fc.section_signature(sec)
+check("signature counts images, not notes / sections", n, 2)
+sec2 = {"id": "1:1", "type": "SECTION", "children": [
+    {"id": "1:2", "type": "TEXT", "characters": "edited note", "children": []},
+    {"id": "1:3", "type": "SECTION", "children": []},
+    {"id": "1:4", "type": "SECTION", "children": [node("2:1"), node("2:2", x=200, ref="img2")]}]}
+check("editing a note keeps the signature", fc.section_signature(sec2)[0], sig)
+sec3 = {"id": "1:1", "type": "SECTION", "children": [
+    {"id": "1:4", "type": "SECTION", "children": [node("2:1"), node("2:2", x=200, ref="img9")]}]}
+check("replaced image changes the signature", fc.section_signature(sec3)[0] != sig, True)
+sec4 = {"id": "1:1", "type": "SECTION", "children": [
+    {"id": "1:4", "type": "SECTION", "children": [node("2:1"), node("2:2", x=240, ref="img2")]}]}
+check("moved image changes the signature", fc.section_signature(sec4)[0] != sig, True)
+check("empty section", fc.section_signature({"id": "1:1", "type": "SECTION", "children": [
+    {"id": "1:3", "type": "SECTION", "children": []}]})[1], 0)
+
+now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+dec = fc.auto_decision
+check("same signature -> skip", dec("a", "a", 3, None, now, 10, 500), ("skip", None))
+check("old task, never seen -> baseline", dec(None, "a", 3, None, now, 10, 500), ("baseline", None))
+check("empty section, never seen -> baseline", dec(None, fc.section_signature({"children": []})[0], 0, None, now, 10, 1),
+      ("baseline", None))
+check("brand-new task with images -> wait (not swallowed)", dec(None, "a", 3, None, now, 10, 2.0), ("wait", ("a", now)))
+check("changed -> timer starts", dec("old", "new", 3, None, now, 10, 500), ("wait", ("new", now)))
+check("changed again while waiting -> timer restarts", dec("old", "newer", 3, ("new", now - timedelta(minutes=30)), now, 10, 500),
+      ("wait", ("newer", now)))
+check("quiet long enough -> upload", dec("old", "new", 3, ("new", now - timedelta(minutes=11)), now, 10, 500)[0], "upload")
+check("quiet not long enough -> wait", dec("old", "new", 3, ("new", now - timedelta(minutes=5)), now, 10, 500)[0], "wait")
+check("emptied section -> nothing", dec("old", "empty", 0, None, now, 10, 500), ("skip", None))
+
 statuses = [{"name": "Approved", "shortName": "Approved"}, {"name": "Pending review", "shortName": "rev"},
             {"name": "Revision", "shortName": "revision"}, {"name": "Todo"}]
 check("status short exact", logic.ayon_status_name("rev", statuses), "Pending review")

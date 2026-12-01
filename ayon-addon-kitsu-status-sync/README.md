@@ -22,12 +22,18 @@ It runs inside the AYON server and adds what the stock Kitsu add-on does not cov
   pairing list at start-up.
 - **Task catch-up** - requests a Kitsu full sync when a new folder is missing tasks.
 - **Figma / FigJam links** - a Kitsu comment containing a section link gets the section rendered as a PNG preview.
+- **Board images -> Kitsu Concept (automatic, off by default)** - with `figma_auto_enabled` and the board link set,
+  the section named like an asset is watched. When its images change and stay unchanged for `figma_auto_quiet_minutes`,
+  its render is posted on the asset's Concept task as a comment with a preview and the task goes to
+  `figma_auto_status` (tasks already Approved keep their status). Sections that already hold images when the
+  feature is first switched on are only remembered. The state lives in the Kitsu task data (`figma_auto_sig`).
 
 Everything is optional and can be switched off or tuned in the add-on settings (permission sync, assignees,
 schedule dates, the asset Added / Start / Due columns, Figma, the pairing watch).
 
 ## Changes
 
+- **0.7.0** - automatic board -> Kitsu Concept upload (see above).
 - **0.6.5** - assignee sync no longer clears AYON assignees (Zou's task list returns `assignees: null`); only
   review results set a version status; `permission_sync_apply` defaults to off; the asset columns loop has a switch
   (`asset_columns_enabled`). Thanks to Ukyo Matsuo for the lab test notes behind all four.

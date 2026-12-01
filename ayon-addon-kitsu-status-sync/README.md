@@ -33,6 +33,8 @@ schedule dates, the asset Added / Start / Due columns, Figma, the pairing watch)
 
 ## Changes
 
+- **0.7.1** - comments posted within the same second keep their real order (Zou sends created_at without
+  microseconds, newest first), so a Retake no longer lands on the next note's version. Reported by Ukyo.
 - **0.7.0** - automatic board -> Kitsu Concept upload (see above).
 - **0.6.5** - assignee sync no longer clears AYON assignees (Zou's task list returns `assignees: null`); only
   review results set a version status; `permission_sync_apply` defaults to off; the asset columns loop has a switch

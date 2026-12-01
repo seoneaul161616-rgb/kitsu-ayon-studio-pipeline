@@ -19,6 +19,21 @@ def parse_note(text):
     return None
 
 
+def chronological(comments):
+    """Comments oldest first, keeping the true order of comments posted within the same second.
+
+    Zou sorts a task's comments newest first on the full-precision created_at, but serialises created_at without
+    microseconds. Sorting on that string alone keeps the API's newest-first order inside one second, so two comments
+    posted in the same second came out swapped (a Retake could land on the next note's version). A newest-first list
+    (no ascending pair, Zou's order) is reversed first; the stable sort then only moves real out-of-order items.
+    """
+    items = list(comments or [])
+    stamps = [c.get("created_at") or "" for c in items]
+    if all(a >= b for a, b in zip(stamps, stamps[1:])):
+        items.reverse()
+    return sorted(items, key=lambda c: c.get("created_at") or "")
+
+
 def version_statuses(comments, status_short, review_shorts=None):
     """{(product, version): kitsu status short name} from one Kitsu task's comments.
 
@@ -31,7 +46,7 @@ def version_statuses(comments, status_short, review_shorts=None):
             Retake / Approved a version already got. None = every status counts (0.6.4 behaviour).
     """
     current, result = None, {}
-    for comment in sorted(comments, key=lambda c: c.get("created_at") or ""):
+    for comment in chronological(comments):
         short = status_short.get(comment.get("task_status_id"), "")
         if review_shorts is not None and short not in review_shorts:
             short = ""

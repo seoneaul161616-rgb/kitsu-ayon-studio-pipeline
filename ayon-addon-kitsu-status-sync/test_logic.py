@@ -61,6 +61,23 @@ check("re-posted note keeps the earlier review result",
           {"created_at": "2", "text": note("renderMain", 1), "task_status_id": "s_wip"}], S, REVIEW),
       {("renderMain", 1): "Approved"})
 
+# ---- 0.7.1: comments posted within the same second (Zou drops microseconds, sends newest first)
+same_second = [  # API order: newest first
+    {"created_at": "2026-12-01T10:00:05", "text": note("renderMain", 2), "task_status_id": "s_rev"},
+    {"created_at": "2026-12-01T10:00:05", "text": "fix the light", "task_status_id": "s_fix"},
+    {"created_at": "2026-12-01T10:00:00", "text": note("renderMain", 1), "task_status_id": "s_rev"},
+]
+check("same-second Retake stays on v1 (API newest-first order)", logic.version_statuses(same_second, S, REVIEW),
+      {("renderMain", 1): "revision", ("renderMain", 2): "rev"})
+check("same-second order kept when the list is already oldest first",
+      logic.version_statuses(list(reversed(same_second)), S, REVIEW),
+      {("renderMain", 1): "revision", ("renderMain", 2): "rev"})
+check("all comments in one second, newest first",
+      [c["text"][:5] for c in logic.chronological([{"created_at": "1", "text": "third"},
+                                                   {"created_at": "1", "text": "secon"},
+                                                   {"created_at": "1", "text": "first"}])],
+      ["first", "secon", "third"])
+
 # ---- 0.6.5: Zou's plain task list returns assignees: null = unknown, never "nobody"
 kt = [{"id": "t1", "assignees": None}, {"id": "t2"}, {"id": "t3", "assignees": []},
       {"id": "t4", "assignees": ["p_bob", "p_alice"]}]

@@ -33,6 +33,8 @@ schedule dates, the asset Added / Start / Due columns, Figma, the pairing watch)
 
 ## Changes
 
+- **0.7.2** - permissions are re-applied 3 s after every login (`auth.login` event). An SSO login such as
+  Keycloak can demote an admin to user, which the periodic sync only fixed up to `permission_sync_minutes` later.
 - **0.7.1** - comments posted within the same second keep their real order (Zou sends created_at without
   microseconds, newest first), so a Retake no longer lands on the next note's version. Reported by Ukyo.
 - **0.7.0** - automatic board -> Kitsu Concept upload (see above).

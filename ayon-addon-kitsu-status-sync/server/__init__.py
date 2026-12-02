@@ -176,6 +176,7 @@ class KitsuStatusSyncAddon(BaseServerAddon):
                 EventStream.subscribe("entity.task.updated", self.on_task_status),
                 EventStream.subscribe("entity.task.status_changed", self.on_task_status),
                 EventStream.subscribe("entity.folder.created", self.on_folder_created),
+                EventStream.subscribe("auth.login", self.on_login),
             ]
             self.loop_task = asyncio.create_task(self.reconcile_loop())
             self.date_task = asyncio.create_task(self.date_loop())
@@ -713,6 +714,22 @@ class KitsuStatusSyncAddon(BaseServerAddon):
             except Exception as exc:  # noqa: BLE001
                 self.note(f"WARNING permission sync failed: {type(exc).__name__}: {str(exc)[:200]}")
             await asyncio.sleep(max(minutes, 1) * 60)
+
+    async def on_login(self, event: EventModel) -> None:
+        """An SSO (e.g. Keycloak) login can rewrite the AYON level (admins come back as 'user'): re-apply the Kitsu
+        permissions a few seconds after any login instead of waiting up to permission_sync_minutes (0.7.2)."""
+        asyncio.create_task(self.sync_after_login(event.user or "?"))
+
+    async def sync_after_login(self, name: str) -> None:
+        await asyncio.sleep(3)  # let the login finish writing the user first
+        try:
+            settings = await self.get_studio_settings()
+            if settings.permission_sync_minutes > 0:
+                done = await self.sync_permissions(settings)
+                if done:
+                    self.note(f"permissions re-applied right after {name} logged in ({done} change(s))")
+        except Exception as exc:  # noqa: BLE001
+            self.note(f"WARNING permission sync after login failed: {type(exc).__name__}: {str(exc)[:200]}")
 
     async def sync_permissions(self, settings) -> int:
         client = await self.get_client(settings)

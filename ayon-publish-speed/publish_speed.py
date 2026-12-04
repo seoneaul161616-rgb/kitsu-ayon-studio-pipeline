@@ -17,9 +17,10 @@ what ends up on the server:
 3. Server operations (Integrate Asset = 2 commits per product, thumbnails, hero ...): every commit used the server's
    BACKGROUND operations endpoint, which on our server takes 4-5x longer than the synchronous endpoint for the same
    batch (product+version+3 representations: 8.7-9.9 s vs 1.95 s). Batches up to 100 operations / 4 MB now
-   go to the synchronous endpoint (one request, 180 s timeout, no automatic resend - a resend could duplicate a
-   committed batch); bigger batches or a failed send use the background endpoint as before, polled at 0.05 s doubling
-   to 0.4 s instead of every 1 s. Operation results are validated exactly like ayon_api does.
+   go to the synchronous endpoint (one request, 180 s timeout, no blind resend - a resend could duplicate a
+   committed batch: after a lost / 5xx / non-JSON answer the server is asked whether the batch landed first);
+   bigger batches or a batch that certainly did not land use the background endpoint as before, polled at 0.05 s
+   doubling to 0.4 s instead of every 1 s. Operation results are validated exactly like ayon_api does.
 
 Off on one PC: STUDIO_PUBLISH_SPEED=0 (all three; then the stock behaviour is 100 % unchanged).
 This folder is registered through the AYON core setting project_plugins (every host loads it).
@@ -48,13 +49,64 @@ SYNC_MAX_BYTES = 4 * 1024 * 1024
 SYNC_TIMEOUT = 180.0
 
 
+VERIFY_WAITS = (0.0, 2.0, 4.0, 8.0, 16.0)      # seconds between "did the batch land?" checks (30 s in all)
+_REJECTED = (400, 401, 403, 404, 405, 409, 413, 422)   # answered before anything was written: resending is safe
+
+
+def _entity_exists(con, project_name, entity_type, entity_id):
+    """True / False from the REST entity endpoint, None when the server could not be asked."""
+    import requests
+    url = con._endpoint_to_url(f"projects/{project_name}/{entity_type}s/{entity_id}")
+    session = getattr(con, "_session", None)
+    try:
+        if session is not None:
+            r = session.get(url, timeout=30)
+        else:
+            r = requests.get(url, headers=con.get_headers(), timeout=30)
+    except requests.exceptions.RequestException:
+        return None
+    if r.status_code == 200:
+        return True
+    if r.status_code == 404:
+        return False
+    return None
+
+
+def _batch_committed(con, project_name, body, log_reason):
+    """After an answer we could not read (read timeout, dropped connection, 5xx, non-JSON), find out whether the
+    server committed the batch. A canFail=False batch is one transaction, so one create (it must now exist) or one
+    delete (it must now be gone) tells for all. An update-only batch counts as not committed: sending the same updates
+    again writes the same values. True / False, or None when the server cannot be reached to tell."""
+    probe = next((op for op in body if op.get("type") == "create" and op.get("entityId")), None)
+    want = True
+    if probe is None:
+        probe = next((op for op in body if op.get("type") == "delete" and op.get("entityId")), None)
+        want = False
+    if probe is None or not probe.get("entityType"):
+        return False
+    seen = None
+    for wait in VERIFY_WAITS:              # the server may still be finishing the request we gave up on
+        time.sleep(wait)
+        seen = _entity_exists(con, project_name, probe["entityType"], probe["entityId"])
+        if seen is want:
+            print(f"Studio publish speed: {log_reason}, but the batch is on the server - not sent again")
+            return True
+    return False if seen is not None else None
+
+
 def _send_small_batch_sync(con, project_name, operations, can_fail, raise_on_fail):
     """Small batches go to the synchronous operations endpoint: same server-side processing, ~4x faster on our server
     (product+version+3 representations: sync 1.95 s vs background 8.7-9.9 s).
 
-    Sent ONCE with a long timeout and no retry (ayon_api's own retry would resend a batch the server may already have
-    committed). Returns None when the batch is too big or the request could not be sent -> caller uses the stock
-    background path. Server-side operation failures are raised exactly like the stock validation does."""
+    Sent ONCE with a long timeout and no automatic retry. Returns None -> the caller sends the batch through the stock
+    background path. That is done only when the batch never reached the server, or when it reached it and was
+    certainly not written: a resend of a committed batch would repeat its operation and entity ids and fail.
+    - too big / connect failed / rejected answer (4xx)      -> None (nothing was written)
+    - read timeout, dropped connection, 5xx incl. 502/503/504, non-JSON answer -> ambiguous: check the server.
+      committed -> a completed result (callers ignore the result body); not committed -> None; cannot tell ->
+      the publish stops with a clear error instead of risking a duplicate.
+    canFail=True batches are not one transaction, so they are never checked: ambiguous -> None as before.
+    Server-side operation failures are raised exactly like the stock validation does."""
     import json
     import requests
     body = con._prepare_operations_body(operations)
@@ -65,18 +117,46 @@ def _send_small_batch_sync(con, project_name, operations, can_fail, raise_on_fai
         return None
     url = con._endpoint_to_url(f"projects/{project_name}/operations")
     session = getattr(con, "_session", None)
+    reason = None
+    data = None
     try:
         if session is not None:
             response = session.post(url, json=payload, timeout=SYNC_TIMEOUT)
         else:
             response = requests.post(url, json=payload, headers=con.get_headers(), timeout=SYNC_TIMEOUT)
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-        return None
-    if response.status_code in (401, 403, 404, 405, 502, 503):
-        return None                                     # unusual answer: let the stock path handle it
-    data = response.json()
-    if data.get("operations") is None:
-        return None
+    except requests.exceptions.ConnectTimeout:
+        return None                                     # never connected: nothing was sent
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+        if "NewConnectionError" in repr(exc) or isinstance(exc, requests.exceptions.SSLError):
+            return None                                 # refused / TLS failed before the request was sent
+        reason = f"no answer from the server ({exc.__class__.__name__})"
+    else:
+        if response.status_code in _REJECTED:
+            return None
+        if response.status_code >= 500:
+            reason = f"server answered HTTP {response.status_code}"
+        else:
+            try:
+                data = response.json()
+            except ValueError:
+                reason = f"unreadable answer (HTTP {response.status_code})"
+            else:
+                if not isinstance(data, dict) or data.get("operations") is None:
+                    reason = f"unexpected answer (HTTP {response.status_code})"
+                    data = None
+    if data is None:
+        if can_fail:
+            return None
+        committed = _batch_committed(con, project_name, body, reason)
+        if committed is True:
+            done = [{"id": op["id"], "type": op.get("type"), "entityType": op.get("entityType"),
+                     "entityId": op.get("entityId"), "success": True, "status": 200} for op in body]
+            return {"id": None, "status": "completed", "result": {"success": True, "operations": done}}
+        if committed is None:
+            raise RuntimeError(
+                f"AYON server: {reason}. Could not tell whether this publish step was saved, so it was not sent "
+                f"again (a second send could duplicate it). Check the AYON server, then publish again.")
+        return None                                     # checked: not on the server, safe to send again
     if raise_on_fail:
         con._validate_operations_result(data, body)
     return {"id": None, "status": "completed", "result": data}
